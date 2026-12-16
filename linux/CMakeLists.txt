@@ -17,6 +17,10 @@ pkg_check_modules(WAYLAND_PROTOCOLS REQUIRED wayland-protocols)
 pkg_get_variable(WAYLAND_PROTOCOLS_DIR wayland-protocols pkgdatadir)
 find_program(WAYLAND_SCANNER wayland-scanner REQUIRED)
 pkg_check_modules(PIPEWIRE QUIET IMPORTED_TARGET libpipewire-0.3)
+find_package(X11 REQUIRED)
+find_library(TR_XRANDR_LIB NAMES Xrandr libXrandr.so.2 REQUIRED)
+find_library(TR_XTST_LIB NAMES Xtst libXtst.so.6 REQUIRED)
+find_library(TR_XFIXES_LIB NAMES Xfixes libXfixes.so.3 REQUIRED)
 
 set(TR_WL_GENERATED_HDRS "")
 set(TR_WL_GENERATED_SRCS "")
@@ -112,6 +116,7 @@ set(TR_LINUX_SOURCES
   src/capture/tr_capture_hypr.c
   src/capture/tr_capture_displays.c
   src/capture/tr_capture_wayland.c
+  src/capture/tr_capture_x11.c
   src/encoder/tr_encoder_nvenc.c
   src/encoder/tr_encoder_nvenc_probe.c
   src/encoder/tr_encoder_vaapi.c
@@ -180,6 +185,11 @@ target_link_libraries(tailremote PRIVATE
   tailopus
   tailhttp
   PkgConfig::WAYLAND_CLIENT
+  X11::X11
+  X11::Xext
+  ${TR_XRANDR_LIB}
+  ${TR_XTST_LIB}
+  ${TR_XFIXES_LIB}
   dl
   pthread
   m
@@ -191,6 +201,44 @@ endif()
 
 include(CTest)
 if(BUILD_TESTING)
+  add_executable(test_capture_x11
+    tests/test_capture_x11.c
+    src/capture/tr_capture_x11.c
+  )
+  target_include_directories(test_capture_x11 PRIVATE
+    "${CMAKE_CURRENT_SOURCE_DIR}/include"
+    "${CMAKE_CURRENT_SOURCE_DIR}/src"
+    "${CMAKE_CURRENT_BINARY_DIR}"
+  )
+  target_compile_definitions(test_capture_x11 PRIVATE _GNU_SOURCE)
+  target_compile_options(test_capture_x11 PRIVATE -Wall -Wextra -Werror)
+  target_link_libraries(test_capture_x11 PRIVATE X11::X11 ${X11_Xext_LIB} ${TR_XRANDR_LIB} ${TR_XFIXES_LIB} pthread)
+  add_test(NAME test_capture_x11 COMMAND test_capture_x11)
+  set_tests_properties(test_capture_x11 PROPERTIES SKIP_RETURN_CODE 77)
+
+  add_executable(test_x11_nvenc
+    tests/test_x11_nvenc.c
+    src/capture/tr_capture_x11.c
+    src/encoder/tr_encoder.c
+    src/encoder/tr_encoder_nvenc.c
+    src/encoder/tr_encoder_nvenc_probe.c
+    src/encoder/tr_encoder_vaapi.c
+    src/encoder/tr_vaapi_device.c
+    src/encoder/tr_vaapi_upload.c
+    src/encoder/tr_vaapi_bitstream.c
+    src/encoder/tr_vaapi_buffers.c
+  )
+  target_include_directories(test_x11_nvenc PRIVATE
+    "${CMAKE_CURRENT_SOURCE_DIR}/include"
+    "${CMAKE_CURRENT_SOURCE_DIR}/src"
+    "${CMAKE_CURRENT_BINARY_DIR}"
+  )
+  target_compile_definitions(test_x11_nvenc PRIVATE _GNU_SOURCE TAILREMOTE_HAS_VAAPI=1)
+  target_compile_options(test_x11_nvenc PRIVATE -Wall -Wextra -Werror)
+  target_link_libraries(test_x11_nvenc PRIVATE X11::X11 ${X11_Xext_LIB} ${TR_XRANDR_LIB} ${TR_XFIXES_LIB} ${TR_XTST_LIB} dl pthread m)
+  add_test(NAME test_x11_nvenc COMMAND test_x11_nvenc)
+  set_tests_properties(test_x11_nvenc PROPERTIES SKIP_RETURN_CODE 77)
+
   add_executable(test_transfer_pacer tests/test_transfer_pacer.c)
   add_test(NAME test_transfer_pacer COMMAND test_transfer_pacer)
 
