@@ -7,9 +7,86 @@
 #include "tr_proc.h"
 
 #include <math.h>
+#include <dirent.h>
+#include <sys/stat.h>
+#include <time.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <unistd.h>
+#include <X11/Xlib.h>
+#include <X11/extensions/Xrandr.h>
+
+static bool read_env_value(const char *env, size_t env_len, const char *key,
+                           char *out, size_t out_cap) {
+    size_t key_len = strlen(key);
+    for (size_t p = 0; p < env_len;) {
+        size_t len = strnlen(env + p, env_len - p);
+        if (len > key_len && memcmp(env + p, key, key_len) == 0 && env[p + key_len] == '=') {
+            size_t value_len = len - key_len - 1;
+            if (value_len >= out_cap) value_len = out_cap - 1;
+            memcpy(out, env + p + key_len + 1, value_len);
+            out[value_len] = '\0';
+            return true;
+        }
+        p += len + 1;
+    }
+    return false;
+}
+
+static void discover_x11_session_env(void) {
+    static pthread_mutex_t mu = PTHREAD_MUTEX_INITIALIZER;
+    static time_t last_scan = 0;
+    time_t now = time(NULL);
+    pthread_mutex_lock(&mu);
+    if (now == last_scan) { pthread_mutex_unlock(&mu); return; }
+    last_scan = now;
+    DIR *proc = opendir("/proc");
+    if (!proc) { pthread_mutex_unlock(&mu); return; }
+    struct dirent *ent;
+    uid_t uid = getuid();
+    while ((ent = readdir(proc)) != NULL) {
+        if (ent->d_name[0] < '0' || ent->d_name[0] > '9') continue;
+        char path[128];
+        snprintf(path, sizeof(path), "/proc/%s/exe", ent->d_name);
+        char exe[256];
+        ssize_t n = readlink(path, exe, sizeof(exe) - 1);
+        if (n <= 0) continue;
+        exe[n] = '\0';
+        if (!strstr(exe, "/gnome-shell")) continue;
+        snprintf(path, sizeof(path), "/proc/%s", ent->d_name);
+        struct stat st;
+        if (stat(path, &st) != 0 || st.st_uid != uid) continue;
+        snprintf(path, sizeof(path), "/proc/%s/environ", ent->d_name);
+        FILE *f = fopen(path, "rb");
+        if (!f) continue;
+        char env[16384];
+        size_t got = fread(env, 1, sizeof(env) - 1, f);
+        fclose(f);
+        env[got] = '\0';
+        const char *keys[] = {"DISPLAY", "XAUTHORITY", "XDG_RUNTIME_DIR",
+                              "DBUS_SESSION_BUS_ADDRESS", "XDG_SESSION_TYPE", "WAYLAND_DISPLAY"};
+        char values[6][1024] = {{0}};
+        bool present[6] = {false};
+        for (size_t i = 0; i < sizeof(keys) / sizeof(keys[0]); ++i)
+            present[i] = read_env_value(env, got, keys[i], values[i], sizeof(values[i]));
+        if (present[0] || present[5]) {
+            for (size_t i = 0; i < sizeof(keys) / sizeof(keys[0]); ++i) {
+                if (present[i]) (void)setenv(keys[i], values[i], 1);
+                else if (i == 0 || i == 1 || i == 4 || i == 5) (void)unsetenv(keys[i]);
+            }
+            break;
+        }
+    }
+    closedir(proc);
+    pthread_mutex_unlock(&mu);
+}
+
+bool tr_capture_is_x11_session(void) {
+    discover_x11_session_env();
+    const char *type = getenv("XDG_SESSION_TYPE");
+    if (type && strcmp(type, "x11") == 0) return true;
+    return getenv("DISPLAY") != NULL && getenv("WAYLAND_DISPLAY") == NULL;
+}
 
 enum {
     TR_HYPRCTL_TIMEOUT_MS = 2000,
@@ -26,6 +103,58 @@ static int run_hyprctl(const char *const argv[], char **out_buf, size_t *out_len
 int tr_capture_list_displays(tr_display_t *out, int max_out) {
     if (!out || max_out <= 0) {
         return -1;
+    }
+
+    if (tr_capture_is_x11_session()) {
+        Display *dpy = XOpenDisplay(NULL);
+        if (!dpy) return -1;
+        Window root = DefaultRootWindow(dpy);
+        XRRScreenResources *res = XRRGetScreenResourcesCurrent(dpy, root);
+        if (!res) { XCloseDisplay(dpy); return -1; }
+        RROutput primary = XRRGetOutputPrimary(dpy, root);
+        int count = 0;
+        for (int i = 0; i < res->noutput && count < max_out; ++i) {
+            XRROutputInfo *oi = XRRGetOutputInfo(dpy, res, res->outputs[i]);
+            if (!oi) continue;
+            if (oi->connection != RR_Connected || oi->crtc == None) {
+                XRRFreeOutputInfo(oi);
+                continue;
+            }
+            XRRCrtcInfo *ci = XRRGetCrtcInfo(dpy, res, oi->crtc);
+            if (!ci || !ci->width || !ci->height) {
+                if (ci) XRRFreeCrtcInfo(ci);
+                XRRFreeOutputInfo(oi);
+                continue;
+            }
+            tr_display_t d = {0};
+            snprintf(d.id, sizeof(d.id), "%.*s", oi->nameLen, oi->name);
+            snprintf(d.name, sizeof(d.name), "%s", d.id);
+            d.x = ci->x; d.y = ci->y;
+            d.width = (int32_t)ci->width; d.height = (int32_t)ci->height;
+            d.primary = res->outputs[i] == primary;
+            d.scale = 1.0f;
+            d.headless = false;
+            for (int m = 0; m < oi->nmode; ++m) {
+                for (int k = 0; k < res->nmode; ++k) {
+                    if (oi->modes[m] == res->modes[k].id && ci->mode == res->modes[k].id && res->modes[k].hTotal) {
+                        d.refresh_hz = (int32_t)((double)res->modes[k].dotClock /
+                            ((double)res->modes[k].hTotal * (double)res->modes[k].vTotal) + 0.5);
+                    }
+                }
+            }
+            if (d.refresh_hz == 0) d.refresh_hz = 60;
+            out[count++] = d;
+            XRRFreeCrtcInfo(ci);
+            XRRFreeOutputInfo(oi);
+        }
+        XRRFreeScreenResources(res);
+        XCloseDisplay(dpy);
+        if (count > 0) {
+            bool has_primary = false;
+            for (int i = 0; i < count; ++i) has_primary |= out[i].primary;
+            if (!has_primary) out[0].primary = true;
+        }
+        return count;
     }
 
     const char *argv[] = {"hyprctl", "-j", "monitors", NULL};

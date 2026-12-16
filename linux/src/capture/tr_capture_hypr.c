@@ -121,6 +121,12 @@ static void stop_encode_worker(tr_capture_t *cap) {
 static void *capture_thread_main(void *arg) {
     tr_capture_t *cap = (tr_capture_t *)arg;
 
+    if (tr_capture_is_x11_session()) {
+        tr_capture_x11_run(cap);
+        atomic_store(&cap->active, false);
+        return NULL;
+    }
+
     if (!tr_capture_open_wayland(cap)) {
         atomic_store(&cap->active, false);
         tr_capture_release_cursor_hide(cap);
