@@ -78,6 +78,12 @@ Or, if you prefer the traditional way:
 
 > **Restrictive Tailscale grants / firewalls:** the web UI uses `tcp:7443`, while WebRTC media uses ephemeral peer-to-peer UDP (`udp:*`). Allow both from viewer to host so ICE does not stall at `checking`.
 
+### Linux X11 source backend (experimental)
+
+This fork adds an experimental native X11 backend for Ubuntu GNOME. It uses TailRemote's existing encoder and browser streaming pipeline. See the [X11 build and setup guide](docs/X11.md) to try it from source.
+
+The original deployment streamed at 60 FPS in the browser over Tailscale on Ubuntu 24.04 with GNOME on Xorg. This updated branch builds on newer upstream code. See the [verification notes](docs/X11.md#verification-status) for which checks apply to each revision.
+
 <br />
 
 ## How It Compares
