@@ -17,6 +17,7 @@
 #include <time.h>
 #include <unistd.h>
 #include <wayland-client.h>
+#include <X11/Xlib.h>
 
 #include "idle-inhibit-unstable-v1-client-protocol.h"
 #include "virtual-keyboard-unstable-v1-client-protocol.h"
@@ -58,6 +59,11 @@ typedef struct tr_input_output {
 
 struct tr_input {
     pthread_mutex_t lock;
+
+    bool x11;
+    Display *xdisplay;
+    int x11_x, x11_y, x11_w, x11_h;
+    uint32_t x11_geom_refresh_ms;
 
     struct wl_display *display;
     struct wl_registry *registry;

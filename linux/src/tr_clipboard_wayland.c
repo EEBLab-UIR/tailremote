@@ -1,4 +1,5 @@
 #include "tr_input.h"
+#include "tr_capture.h"
 #include "tr_proc.h"
 
 #include <errno.h>
@@ -125,6 +126,13 @@ int tr_clipboard_read(char *mime_out, size_t mime_cap, uint8_t **data_out, size_
     *data_out = NULL;
     *len_out = 0;
 
+    if (tr_capture_is_x11_session()) {
+        const char *argv[] = {"xclip", "-o", "-selection", "clipboard", "-t", "UTF8_STRING", NULL};
+        int rc = run_capture_stdout(argv, TR_CLIP_TIMEOUT_MS, TR_CLIP_MAX_BYTES, data_out, len_out);
+        if (rc == 0 && mime_out && mime_cap) snprintf(mime_out, mime_cap, "%s", "text/plain;charset=utf-8");
+        return rc;
+    }
+
     /* Probe advertised MIME types first */
     const char *list_argv[] = { "wl-paste", "--list-types", NULL };
     uint8_t *types_buf = NULL;
@@ -203,6 +211,7 @@ int tr_clipboard_write(const char *mime, const uint8_t *data, size_t len) {
     } else {
         snprintf(mime_buf, sizeof(mime_buf), "%s", "text/plain;charset=utf-8");
     }
+    const bool use_x11 = tr_capture_is_x11_session();
 
     int pipefd[2];
     if (pipe(pipefd) != 0) {
@@ -233,7 +242,9 @@ int tr_clipboard_write(const char *mime, const uint8_t *data, size_t len) {
         close(pipefd[1]);
         tr_proc_close_fds_from(3);
 
-        char *argv[] = { "wl-copy", "--type", mime_buf, NULL };
+        char *wl_argv[] = { "wl-copy", "--type", mime_buf, NULL };
+        char *x11_argv[] = { "xclip", "-selection", "clipboard", "-i", "-t", mime_buf, NULL };
+        char **argv = use_x11 ? x11_argv : wl_argv;
         execvp(argv[0], argv);
         _exit(127);
     }

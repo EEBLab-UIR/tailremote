@@ -1,5 +1,6 @@
 #include "tr_input_keymap.h"
 #include "tr_input_wayland_internal.h"
+#include <X11/extensions/XTest.h>
 
 bool tr_input_key_bitset_get(const uint64_t bits[4], uint32_t keycode) {
     if (keycode >= 256) {
@@ -330,8 +331,12 @@ void tr_input_key(tr_input_t *in, const char *dom_code, bool down, uint8_t mods)
     }
 
     pthread_mutex_lock(&in->lock);
-    tr_input_sync_events_locked(in, false, true);
-    if (in->vkbd && in->display) {
+    if (!in->x11) tr_input_sync_events_locked(in, false, true);
+    if (in->x11 && in->xdisplay) {
+        tr_input_key_bitset_set(in->pressed_keys, keycode, down);
+        XTestFakeKeyEvent(in->xdisplay, (unsigned)keycode + 8u, down ? True : False, CurrentTime);
+        XFlush(in->xdisplay);
+    } else if (in->vkbd && in->display) {
         const uint32_t ts = tr_input_now_ms();
         const bool was_down = tr_input_key_bitset_get(in->pressed_keys, keycode);
         tr_input_key_bitset_set(in->pressed_keys, keycode, down);

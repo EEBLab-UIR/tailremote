@@ -1,4 +1,7 @@
 #include "tr_input_wayland_internal.h"
+#include "tr_capture.h"
+#include <X11/extensions/Xrandr.h>
+#include <X11/extensions/XTest.h>
 /* Linux evdev mouse button codes (<linux/input-event-codes.h>) */
 enum {
     TR_BTN_LEFT   = 0x110,
@@ -39,6 +42,51 @@ static uint32_t dom_button_to_evdev(uint32_t button_index) {
     case 4: return TR_BTN_EXTRA;
     default: return 0;
     }
+}
+
+static void update_x11_target_geometry_locked(struct tr_input *in) {
+    if (!in || !in->xdisplay) return;
+    Window root = DefaultRootWindow(in->xdisplay);
+    XRRScreenResources *res = XRRGetScreenResourcesCurrent(in->xdisplay, root);
+    bool found = false;
+    int min_x = 0, min_y = 0;
+    if (res) {
+        RROutput primary = XRRGetOutputPrimary(in->xdisplay, root);
+        for (int i = 0; i < res->noutput; ++i) {
+            XRROutputInfo *oi = XRRGetOutputInfo(in->xdisplay, res, res->outputs[i]);
+            if (!oi) continue;
+            if (oi->connection == RR_Connected && oi->crtc != None) {
+                XRRCrtcInfo *pos = XRRGetCrtcInfo(in->xdisplay, res, oi->crtc);
+                if (pos) {
+                    if (pos->x < min_x) min_x = pos->x;
+                    if (pos->y < min_y) min_y = pos->y;
+                    XRRFreeCrtcInfo(pos);
+                }
+            }
+            bool match = !in->target_output_name[0]
+                ? res->outputs[i] == primary
+                : strlen(in->target_output_name) == (size_t)oi->nameLen &&
+                  memcmp(in->target_output_name, oi->name, (size_t)oi->nameLen) == 0;
+            if (!found && match && oi->connection == RR_Connected && oi->crtc != None) {
+                XRRCrtcInfo *ci = XRRGetCrtcInfo(in->xdisplay, res, oi->crtc);
+                if (ci) {
+                    in->x11_x = ci->x; in->x11_y = ci->y;
+                    in->x11_w = (int)ci->width; in->x11_h = (int)ci->height;
+                    found = in->x11_w > 0 && in->x11_h > 0;
+                    XRRFreeCrtcInfo(ci);
+                }
+            }
+            XRRFreeOutputInfo(oi);
+        }
+        if (found) { in->x11_x -= min_x; in->x11_y -= min_y; }
+        XRRFreeScreenResources(res);
+    }
+    if (!found) {
+        in->x11_x = in->x11_y = 0;
+        in->x11_w = DisplayWidth(in->xdisplay, DefaultScreen(in->xdisplay));
+        in->x11_h = DisplayHeight(in->xdisplay, DefaultScreen(in->xdisplay));
+    }
+    in->x11_geom_refresh_ms = tr_input_now_ms();
 }
 
 static void output_handle_geometry(void *data, struct wl_output *o, int32_t x, int32_t y,
@@ -400,6 +448,18 @@ tr_input_t *tr_input_create_for_display(const char *display_id) {
         return NULL;
     }
 
+    if (tr_capture_is_x11_session()) {
+        in->x11 = true;
+        in->xdisplay = XOpenDisplay(NULL);
+        if (!in->xdisplay) {
+            pthread_mutex_destroy(&in->lock);
+            free(in);
+            return NULL;
+        }
+        tr_input_set_output(in, display_id);
+        return in;
+    }
+
     in->display = wl_display_connect(NULL);
     if (!in->display) {
         pthread_mutex_destroy(&in->lock);
@@ -463,7 +523,9 @@ void tr_input_set_output(tr_input_t *in, const char *display_id) {
     } else {
         in->target_output_name[0] = '\0';
     }
-    if (in->display) {
+    if (in->x11 && in->xdisplay) {
+        update_x11_target_geometry_locked(in);
+    } else if (in->display) {
         tr_input_sync_events_locked(in, true, false);
         in->outputs_dirty = false;
         rebind_virtual_pointer_locked(in);
@@ -477,6 +539,13 @@ void tr_input_destroy(tr_input_t *in) {
     }
 
     tr_input_release_all(in);
+
+    if (in->x11) {
+        if (in->xdisplay) XCloseDisplay(in->xdisplay);
+        pthread_mutex_destroy(&in->lock);
+        free(in);
+        return;
+    }
 
     pthread_mutex_lock(&in->lock);
     if (in->idle_inhibitor) {
@@ -561,8 +630,16 @@ void tr_input_mouse_move(tr_input_t *in, double norm_x, double norm_y) {
     const uint32_t y = (uint32_t)(norm_y * 65535.0 + 0.5);
 
     pthread_mutex_lock(&in->lock);
-    tr_input_sync_events_locked(in, false, false);
-    if (in->vptr && in->display) {
+    if (!in->x11) tr_input_sync_events_locked(in, false, false);
+    if (in->x11 && in->xdisplay) {
+        uint32_t now = tr_input_now_ms();
+        if ((uint32_t)(now - in->x11_geom_refresh_ms) >= 1000u)
+            update_x11_target_geometry_locked(in);
+        XTestFakeMotionEvent(in->xdisplay, DefaultScreen(in->xdisplay),
+            in->x11_x + (int)(norm_x * (in->x11_w - 1)),
+            in->x11_y + (int)(norm_y * (in->x11_h - 1)), CurrentTime);
+        XFlush(in->xdisplay);
+    } else if (in->vptr && in->display) {
         zwlr_virtual_pointer_v1_motion_absolute(in->vptr, tr_input_now_ms(), x, y, 65535u, 65535u);
         zwlr_virtual_pointer_v1_frame(in->vptr);
         wl_display_flush(in->display);
@@ -581,8 +658,14 @@ void tr_input_mouse_button(tr_input_t *in, uint32_t button_index, bool down) {
     }
 
     pthread_mutex_lock(&in->lock);
-    tr_input_sync_events_locked(in, false, false);
-    if (in->vptr && in->display) {
+    if (!in->x11) tr_input_sync_events_locked(in, false, false);
+    if (in->x11 && in->xdisplay) {
+        static const unsigned int xbuttons[] = {1, 2, 3, 8, 9};
+        XTestFakeButtonEvent(in->xdisplay, xbuttons[button_index], down ? True : False, CurrentTime);
+        in->held_buttons = down ? (in->held_buttons | (1u << button_index)) :
+                                  (in->held_buttons & ~(1u << button_index));
+        XFlush(in->xdisplay);
+    } else if (in->vptr && in->display) {
         const uint32_t bit = 1u << button_index;
         if (down) {
             in->held_buttons |= bit;
@@ -617,8 +700,25 @@ void tr_input_mouse_wheel(tr_input_t *in, double dx, double dy) {
     if (dy >  10000.0) dy =  10000.0;
 
     pthread_mutex_lock(&in->lock);
-    tr_input_sync_events_locked(in, false, false);
-    if (in->vptr && in->display) {
+    if (!in->x11) tr_input_sync_events_locked(in, false, false);
+    if (in->x11 && in->xdisplay) {
+        int vsteps = (int)llround(dy / 40.0), hsteps = (int)llround(dx / 40.0);
+        if (vsteps > 100) vsteps = 100;
+        if (vsteps < -100) vsteps = -100;
+        if (hsteps > 100) hsteps = 100;
+        if (hsteps < -100) hsteps = -100;
+        for (int i = 0; i < abs(vsteps); ++i) {
+            unsigned button = vsteps > 0 ? 5u : 4u;
+            XTestFakeButtonEvent(in->xdisplay, button, True, CurrentTime);
+            XTestFakeButtonEvent(in->xdisplay, button, False, CurrentTime);
+        }
+        for (int i = 0; i < abs(hsteps); ++i) {
+            unsigned button = hsteps > 0 ? 7u : 6u;
+            XTestFakeButtonEvent(in->xdisplay, button, True, CurrentTime);
+            XTestFakeButtonEvent(in->xdisplay, button, False, CurrentTime);
+        }
+        XFlush(in->xdisplay);
+    } else if (in->vptr && in->display) {
         const uint32_t ts = tr_input_now_ms();
         zwlr_virtual_pointer_v1_axis_source(in->vptr, WL_POINTER_AXIS_SOURCE_CONTINUOUS);
         if (dy != 0.0) {
@@ -643,6 +743,21 @@ void tr_input_release_all(tr_input_t *in) {
     }
 
     pthread_mutex_lock(&in->lock);
+    if (in->x11 && in->xdisplay) {
+        for (uint32_t idx = 0; idx <= 4u; ++idx) {
+            if (in->held_buttons & (1u << idx)) XTestFakeButtonEvent(in->xdisplay, (unsigned[]){1,2,3,8,9}[idx], False, CurrentTime);
+        }
+        in->held_buttons = 0;
+        for (uint32_t k = 0; k < 256u; ++k) {
+            if (tr_input_key_bitset_get(in->pressed_keys, k)) {
+                XTestFakeKeyEvent(in->xdisplay, (unsigned)k + 8u, False, CurrentTime);
+                tr_input_key_bitset_set(in->pressed_keys, k, false);
+            }
+        }
+        XFlush(in->xdisplay);
+        pthread_mutex_unlock(&in->lock);
+        return;
+    }
     if (in->display) {
         const uint32_t ts = tr_input_now_ms();
         bool need_flush = false;
@@ -694,6 +809,7 @@ void tr_input_set_idle_inhibit(tr_input_t *in, bool active) {
     }
 
     pthread_mutex_lock(&in->lock);
+    if (in->x11) { pthread_mutex_unlock(&in->lock); return; }
     if (in->display && in->idle_mgr && in->compositor) {
         if (active) {
             if (!in->idle_inhibitor) {
