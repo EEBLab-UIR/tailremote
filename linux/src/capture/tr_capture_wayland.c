@@ -582,6 +582,7 @@ static struct wl_output *select_target_output(tr_capture_t *cap) {
                 return cap->outputs[i].output;
             }
         }
+        if (cap->display_id[0]) return NULL;
     }
     cap->monitor_hz = cap->outputs[0].refresh_hz;
     atomic_store(&cap->is_headless, is_headless_display_id(cap->outputs[0].name));

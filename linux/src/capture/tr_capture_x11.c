@@ -152,7 +152,10 @@ void tr_capture_x11_run(tr_capture_t *cap) {
     bool have_shm = XShmQueryExtension(dpy) != 0;
     if (!have_shm) fprintf(stderr, "[capture] MIT-SHM unavailable; using XGetImage fallback\n");
     Window root = DefaultRootWindow(dpy);
-    XRRSelectInput(dpy, root, RRScreenChangeNotifyMask | RROutputChangeNotifyMask | RRCrtcChangeNotifyMask);
+    int randr_event_base = 0, randr_error_base = 0;
+    bool have_randr = XRRQueryExtension(dpy, &randr_event_base, &randr_error_base) != 0;
+    if (have_randr)
+        XRRSelectInput(dpy, root, RRScreenChangeNotifyMask | RROutputChangeNotifyMask | RRCrtcChangeNotifyMask);
     int fps = cap->target_fps > 0 ? cap->target_fps : 60;
     int64_t interval = 1000000LL / fps;
     int64_t next = 0;
@@ -161,7 +164,8 @@ void tr_capture_x11_run(tr_capture_t *cap) {
     while (!atomic_load(&cap->stop_req)) {
         while (XPending(dpy)) {
             XEvent ev; XNextEvent(dpy, &ev);
-            if (ev.type == RRScreenChangeNotify) XRRUpdateConfiguration(&ev);
+            if (have_randr && ev.type == randr_event_base + RRScreenChangeNotify)
+                XRRUpdateConfiguration(&ev);
         }
         int nx = x, ny = y, nw = width, nh = height;
         bool available = find_target(dpy, cap->display_id, &nx, &ny, &nw, &nh);
@@ -171,7 +175,7 @@ void tr_capture_x11_run(tr_capture_t *cap) {
             usleep(100000);
             continue;
         }
-        if (nw != width || nh != height || nx != x || ny != y || !buf.image) {
+        if (nw != width || nh != height || nx != x || ny != y || (have_shm && !buf.image)) {
             x11_buffer_destroy(dpy, &buf);
             x = nx; y = ny; width = nw; height = nh;
             if (have_shm && !x11_buffer_create(dpy, root, width, height, &buf)) {

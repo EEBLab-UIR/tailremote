@@ -3,6 +3,7 @@
 #endif
 
 #include "tr_capture_internal.h"
+#include "tr_capture_wlroots_outputs.h"
 #include "tr_json.h"
 #include "tr_proc.h"
 
@@ -34,6 +35,9 @@ static bool read_env_value(const char *env, size_t env_len, const char *key,
 }
 
 static void discover_x11_session_env(void) {
+    /* Explicit graphical-session environment wins. In particular, a separate
+     * authenticated Xvfb host must never attach itself to the physical desktop. */
+    if (getenv("DISPLAY") || getenv("WAYLAND_DISPLAY")) return;
     static pthread_mutex_t mu = PTHREAD_MUTEX_INITIALIZER;
     static time_t last_scan = 0;
     time_t now = time(NULL);
@@ -85,6 +89,7 @@ bool tr_capture_is_x11_session(void) {
     discover_x11_session_env();
     const char *type = getenv("XDG_SESSION_TYPE");
     if (type && strcmp(type, "x11") == 0) return true;
+    if (type && strcmp(type, "wayland") == 0) return false;
     return getenv("DISPLAY") != NULL && getenv("WAYLAND_DISPLAY") == NULL;
 }
 
@@ -162,14 +167,16 @@ int tr_capture_list_displays(tr_display_t *out, int max_out) {
     size_t json_len = 0;
     if (run_hyprctl(argv, &json, &json_len) != 0 || !json) {
         free(json);
-        return -1;
+        int count = tr_capture_list_wlroots_outputs(out, max_out);
+        return count >= 0 ? count : tr_portal_list_display(out, max_out);
     }
 
     tr_jv_t *root = tr_json_parse(json, json_len);
     free(json);
     if (!tr_jv_is_arr(root)) {
         tr_json_free(root);
-        return -1;
+        int count = tr_capture_list_wlroots_outputs(out, max_out);
+        return count >= 0 ? count : tr_portal_list_display(out, max_out);
     }
 
     int count = 0;

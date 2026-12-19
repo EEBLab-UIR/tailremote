@@ -1,6 +1,7 @@
 #pragma once
 
 #include "tr_capture.h"
+#include "tr_capture_portal.h"
 
 #include <pthread.h>
 #include <stdatomic.h>
@@ -83,6 +84,7 @@ struct tr_capture {
     atomic_bool  cursor_dirty;
     atomic_bool  dmabuf_disabled;
     int          wake_fd;
+    tr_portal_session_t *portal;
 
     /* Wayland objects (capture thread only) */
     struct wl_display                  *dpy;

@@ -121,6 +121,12 @@ static void stop_encode_worker(tr_capture_t *cap) {
 static void *capture_thread_main(void *arg) {
     tr_capture_t *cap = (tr_capture_t *)arg;
 
+    if (cap->portal) {
+        tr_portal_run(cap);
+        atomic_store(&cap->active, false);
+        return NULL;
+    }
+
     if (tr_capture_is_x11_session()) {
         tr_capture_x11_run(cap);
         atomic_store(&cap->active, false);
@@ -413,6 +419,16 @@ tr_capture_t *tr_capture_create(const char *display_id, int target_fps,
     if (display_id && display_id[0] != '\0') {
         snprintf(cap->display_id, sizeof(cap->display_id), "%s", display_id);
     }
+    if (tr_portal_is_display(cap->display_id)) {
+        cap->portal = tr_capture_is_x11_session() ? NULL : tr_portal_create();
+        if (!cap->portal) {
+            close(cap->wake_fd);
+            pthread_cond_destroy(&cap->mb_cv);
+            pthread_mutex_destroy(&cap->mb_mu);
+            free(cap);
+            return NULL;
+        }
+    }
     cap->target_fps = target_fps > 0 ? target_fps : 60;
     cap->on_frame   = on_frame;
     cap->userdata   = userdata;
@@ -431,7 +447,7 @@ int tr_capture_start(tr_capture_t *cap) {
     if (!cap || cap->started) {
         return -1;
     }
-    tr_capture_wake_dpms();
+    if (!cap->portal) tr_capture_wake_dpms();
     atomic_store(&cap->stop_req, false);
     atomic_store(&cap->active, true);
     if (pthread_create(&cap->thread, NULL, capture_thread_main, cap) != 0) {
@@ -448,6 +464,7 @@ void tr_capture_stop(tr_capture_t *cap) {
         return;
     }
     atomic_store(&cap->stop_req, true);
+    tr_portal_cancel(cap->portal);
     atomic_store(&cap->active, false);
     wake_capture_thread(cap);
     pthread_join(cap->thread, NULL);
@@ -497,5 +514,14 @@ void tr_capture_destroy(tr_capture_t *cap) {
     }
     pthread_cond_destroy(&cap->mb_cv);
     pthread_mutex_destroy(&cap->mb_mu);
+    tr_portal_unref(cap->portal);
     free(cap);
+}
+
+tr_portal_session_t *tr_capture_get_portal(tr_capture_t *cap) {
+    return cap ? cap->portal : NULL;
+}
+
+const char *tr_capture_portal_state(tr_capture_t *cap) {
+    return tr_portal_state(tr_capture_get_portal(cap));
 }
