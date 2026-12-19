@@ -22,6 +22,7 @@
 #include <sys/time.h>
 #include <time.h>
 #include <unistd.h>
+#include <X11/Xlib.h>
 
 #ifndef TAILREMOTE_VERSION
 #define TAILREMOTE_VERSION "2.0.0"
@@ -265,13 +266,16 @@ static void print_local_diagnostics(void) {
     else if (enc.hevc) codecs = "H265";
     else if (enc.h264) codecs = "H264";
 
-    const char *gbm_state = probe_gbm_available() ? "yes" : "no";
+    const char *gbm_state = tr_encoder_cpu_only_selected()
+        ? "disabled" : (probe_gbm_available() ? "yes" : "no");
     if (enc.vendor[0]) {
-        printf("GPU/Enc:    renderD128=%s, encoder=%s (%s), codecs=%s, gbm=%s\n",
-               render_state, enc.backend, enc.vendor, codecs, gbm_state);
+        printf("GPU/Enc:    renderD128=%s, encoder=%s (%s), codecs=%s, cpu-h264-fallback=%s, gbm=%s\n",
+               render_state, enc.backend, enc.vendor, codecs,
+               enc.software_h264 ? "yes" : "no", gbm_state);
     } else {
-        printf("GPU/Enc:    renderD128=%s, encoder=%s, codecs=%s, gbm=%s\n",
-               render_state, enc.backend, codecs, gbm_state);
+        printf("GPU/Enc:    renderD128=%s, encoder=%s, codecs=%s, cpu-h264-fallback=%s, gbm=%s\n",
+               render_state, enc.backend, codecs,
+               enc.software_h264 ? "yes" : "no", gbm_state);
     }
 
     const char *pw_state = probe_pipewire_state();
@@ -685,6 +689,9 @@ static int cmd_panel(int argc, char **argv) {
 }
 
 int main(int argc, char **argv) {
+    if (XInitThreads() == 0) {
+        fprintf(stderr, "Warning: could not initialize Xlib threads.\n");
+    }
     if (argc < 2) {
         const char *wl = getenv("WAYLAND_DISPLAY");
         if (wl && wl[0] != '\0') {

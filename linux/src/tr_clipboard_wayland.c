@@ -1,5 +1,6 @@
 #include "tr_input.h"
 #include "tr_capture.h"
+#include "capture/tr_capture_portal.h"
 #include "tr_proc.h"
 
 #include <errno.h>
@@ -119,6 +120,11 @@ static bool mime_list_contains(const char *list, const char *target) {
     return false;
 }
 
+static bool portal_clipboard_unavailable(void) {
+    tr_display_t display;
+    return tr_capture_list_displays(&display, 1) == 1 && tr_portal_is_display(display.id);
+}
+
 int tr_clipboard_read(char *mime_out, size_t mime_cap, uint8_t **data_out, size_t *len_out) {
     if (!data_out || !len_out) {
         return -1;
@@ -132,6 +138,10 @@ int tr_clipboard_read(char *mime_out, size_t mime_cap, uint8_t **data_out, size_
         if (rc == 0 && mime_out && mime_cap) snprintf(mime_out, mime_cap, "%s", "text/plain;charset=utf-8");
         return rc;
     }
+
+    /* RemoteDesktop consent does not grant clipboard access. The existing
+       clipboard helper is only used by the native Wayland backend. */
+    if (portal_clipboard_unavailable()) return -1;
 
     /* Probe advertised MIME types first */
     const char *list_argv[] = { "wl-paste", "--list-types", NULL };
@@ -212,6 +222,7 @@ int tr_clipboard_write(const char *mime, const uint8_t *data, size_t len) {
         snprintf(mime_buf, sizeof(mime_buf), "%s", "text/plain;charset=utf-8");
     }
     const bool use_x11 = tr_capture_is_x11_session();
+    if (!use_x11 && portal_clipboard_unavailable()) return -1;
 
     int pipefd[2];
     if (pipe(pipefd) != 0) {

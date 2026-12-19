@@ -331,6 +331,11 @@ void tr_input_key(tr_input_t *in, const char *dom_code, bool down, uint8_t mods)
     }
 
     pthread_mutex_lock(&in->lock);
+    if (in->portal_mode) {
+        tr_portal_key(in->portal, keycode, down);
+        pthread_mutex_unlock(&in->lock);
+        return;
+    }
     if (!in->x11) tr_input_sync_events_locked(in, false, true);
     if (in->x11 && in->xdisplay) {
         tr_input_key_bitset_set(in->pressed_keys, keycode, down);

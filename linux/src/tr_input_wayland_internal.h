@@ -1,6 +1,7 @@
 #pragma once
 
 #include "tr_input.h"
+#include "capture/tr_capture_portal.h"
 #include "input/tr_input_hypr.h"
 #include "input/tr_input_xkb.h"
 
@@ -61,9 +62,12 @@ struct tr_input {
     pthread_mutex_t lock;
 
     bool x11;
+    bool portal_mode;
+    tr_portal_session_t *portal;
     Display *xdisplay;
     int x11_x, x11_y, x11_w, x11_h;
     uint32_t x11_geom_refresh_ms;
+    bool x11_position_valid;
 
     struct wl_display *display;
     struct wl_registry *registry;

@@ -46,6 +46,7 @@ static uint32_t dom_button_to_evdev(uint32_t button_index) {
 
 static void update_x11_target_geometry_locked(struct tr_input *in) {
     if (!in || !in->xdisplay) return;
+    int old_x = in->x11_x, old_y = in->x11_y, old_w = in->x11_w, old_h = in->x11_h;
     Window root = DefaultRootWindow(in->xdisplay);
     XRRScreenResources *res = XRRGetScreenResourcesCurrent(in->xdisplay, root);
     bool found = false;
@@ -83,9 +84,15 @@ static void update_x11_target_geometry_locked(struct tr_input *in) {
     }
     if (!found) {
         in->x11_x = in->x11_y = 0;
-        in->x11_w = DisplayWidth(in->xdisplay, DefaultScreen(in->xdisplay));
-        in->x11_h = DisplayHeight(in->xdisplay, DefaultScreen(in->xdisplay));
+        if (in->target_output_name[0]) {
+            in->x11_w = in->x11_h = 0;
+        } else {
+            in->x11_w = DisplayWidth(in->xdisplay, DefaultScreen(in->xdisplay));
+            in->x11_h = DisplayHeight(in->xdisplay, DefaultScreen(in->xdisplay));
+        }
     }
+    if (old_x != in->x11_x || old_y != in->x11_y || old_w != in->x11_w || old_h != in->x11_h)
+        in->x11_position_valid = false;
     in->x11_geom_refresh_ms = tr_input_now_ms();
 }
 
@@ -448,6 +455,11 @@ tr_input_t *tr_input_create_for_display(const char *display_id) {
         return NULL;
     }
 
+    if (tr_portal_is_display(display_id)) {
+        in->portal_mode = true;
+        return in;
+    }
+
     if (tr_capture_is_x11_session()) {
         in->x11 = true;
         in->xdisplay = XOpenDisplay(NULL);
@@ -512,6 +524,18 @@ tr_input_t *tr_input_create(void) {
     return tr_input_create_for_display(NULL);
 }
 
+void tr_input_bind_capture(tr_input_t *in, tr_capture_t *cap) {
+    if (!in) return;
+    pthread_mutex_lock(&in->lock);
+    if (in->portal) {
+        tr_portal_cancel(in->portal);
+        tr_portal_unref(in->portal);
+    }
+    in->portal = tr_portal_ref(tr_capture_get_portal(cap));
+    if (in->portal) in->portal_mode = true;
+    pthread_mutex_unlock(&in->lock);
+}
+
 void tr_input_set_output(tr_input_t *in, const char *display_id) {
     if (!in) {
         return;
@@ -523,7 +547,11 @@ void tr_input_set_output(tr_input_t *in, const char *display_id) {
     } else {
         in->target_output_name[0] = '\0';
     }
-    if (in->x11 && in->xdisplay) {
+    if (in->portal_mode) {
+        /* Selection changes cannot transfer input authorization. */
+        tr_portal_cancel(in->portal);
+    } else if (in->x11 && in->xdisplay) {
+        in->x11_position_valid = false;
         update_x11_target_geometry_locked(in);
     } else if (in->display) {
         tr_input_sync_events_locked(in, true, false);
@@ -540,6 +568,14 @@ void tr_input_destroy(tr_input_t *in) {
 
     tr_input_release_all(in);
 
+    tr_portal_unref(in->portal);
+    in->portal = NULL;
+
+    if (in->portal_mode && !in->display && !in->xdisplay) {
+        pthread_mutex_destroy(&in->lock);
+        free(in);
+        return;
+    }
     if (in->x11) {
         if (in->xdisplay) XCloseDisplay(in->xdisplay);
         pthread_mutex_destroy(&in->lock);
@@ -630,15 +666,23 @@ void tr_input_mouse_move(tr_input_t *in, double norm_x, double norm_y) {
     const uint32_t y = (uint32_t)(norm_y * 65535.0 + 0.5);
 
     pthread_mutex_lock(&in->lock);
+    if (in->portal_mode) {
+        tr_portal_move(in->portal, norm_x, norm_y);
+        pthread_mutex_unlock(&in->lock);
+        return;
+    }
     if (!in->x11) tr_input_sync_events_locked(in, false, false);
     if (in->x11 && in->xdisplay) {
         uint32_t now = tr_input_now_ms();
         if ((uint32_t)(now - in->x11_geom_refresh_ms) >= 1000u)
             update_x11_target_geometry_locked(in);
-        XTestFakeMotionEvent(in->xdisplay, DefaultScreen(in->xdisplay),
-            in->x11_x + (int)(norm_x * (in->x11_w - 1)),
-            in->x11_y + (int)(norm_y * (in->x11_h - 1)), CurrentTime);
-        XFlush(in->xdisplay);
+        in->x11_position_valid = false;
+        if (in->x11_w > 0 && in->x11_h > 0) {
+            in->x11_position_valid = XTestFakeMotionEvent(in->xdisplay, DefaultScreen(in->xdisplay),
+                in->x11_x + (int)(norm_x * (in->x11_w - 1)),
+                in->x11_y + (int)(norm_y * (in->x11_h - 1)), CurrentTime) != 0;
+            XFlush(in->xdisplay);
+        }
     } else if (in->vptr && in->display) {
         zwlr_virtual_pointer_v1_motion_absolute(in->vptr, tr_input_now_ms(), x, y, 65535u, 65535u);
         zwlr_virtual_pointer_v1_frame(in->vptr);
@@ -658,9 +702,20 @@ void tr_input_mouse_button(tr_input_t *in, uint32_t button_index, bool down) {
     }
 
     pthread_mutex_lock(&in->lock);
+    if (in->portal_mode) {
+        tr_portal_button(in->portal, code, down);
+        pthread_mutex_unlock(&in->lock);
+        return;
+    }
     if (!in->x11) tr_input_sync_events_locked(in, false, false);
     if (in->x11 && in->xdisplay) {
         static const unsigned int xbuttons[] = {1, 2, 3, 8, 9};
+        update_x11_target_geometry_locked(in);
+        bool held = (in->held_buttons & (1u << button_index)) != 0;
+        if ((down && !in->x11_position_valid) || (!down && !held)) {
+            pthread_mutex_unlock(&in->lock);
+            return;
+        }
         XTestFakeButtonEvent(in->xdisplay, xbuttons[button_index], down ? True : False, CurrentTime);
         in->held_buttons = down ? (in->held_buttons | (1u << button_index)) :
                                   (in->held_buttons & ~(1u << button_index));
@@ -700,8 +755,18 @@ void tr_input_mouse_wheel(tr_input_t *in, double dx, double dy) {
     if (dy >  10000.0) dy =  10000.0;
 
     pthread_mutex_lock(&in->lock);
+    if (in->portal_mode) {
+        tr_portal_scroll(in->portal, dx, dy);
+        pthread_mutex_unlock(&in->lock);
+        return;
+    }
     if (!in->x11) tr_input_sync_events_locked(in, false, false);
     if (in->x11 && in->xdisplay) {
+        update_x11_target_geometry_locked(in);
+        if (!in->x11_position_valid) {
+            pthread_mutex_unlock(&in->lock);
+            return;
+        }
         int vsteps = (int)llround(dy / 40.0), hsteps = (int)llround(dx / 40.0);
         if (vsteps > 100) vsteps = 100;
         if (vsteps < -100) vsteps = -100;
@@ -743,6 +808,11 @@ void tr_input_release_all(tr_input_t *in) {
     }
 
     pthread_mutex_lock(&in->lock);
+    if (in->portal_mode) {
+        tr_portal_cancel(in->portal);
+        pthread_mutex_unlock(&in->lock);
+        return;
+    }
     if (in->x11 && in->xdisplay) {
         for (uint32_t idx = 0; idx <= 4u; ++idx) {
             if (in->held_buttons & (1u << idx)) XTestFakeButtonEvent(in->xdisplay, (unsigned[]){1,2,3,8,9}[idx], False, CurrentTime);
@@ -809,7 +879,7 @@ void tr_input_set_idle_inhibit(tr_input_t *in, bool active) {
     }
 
     pthread_mutex_lock(&in->lock);
-    if (in->x11) { pthread_mutex_unlock(&in->lock); return; }
+    if (in->x11 || in->portal_mode) { pthread_mutex_unlock(&in->lock); return; }
     if (in->display && in->idle_mgr && in->compositor) {
         if (active) {
             if (!in->idle_inhibitor) {
