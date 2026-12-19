@@ -235,7 +235,7 @@ export function initSession({
   }
 
   function scheduleAutoReconnect(fallbackMessage) {
-    if (hostUpdating || suppressAutoReconnect || !getDisplay()) return false;
+    if (hostUpdating || suppressAutoReconnect || !getDisplay() || getDisplay().id === 'PORTAL') return false;
     clearTimeout(autoReconnectTimer);
     autoReconnectTimer = null;
     clearTimeout(disconnectTimer);
@@ -282,6 +282,7 @@ export function initSession({
     if (!session) return;
     session.stopJb?.();
     clearFirstFrameWatchdog(session, false);
+    clearTimeout(session.portalTimer);
     session.sendInput?.cancelPending?.();
     if (session === current) {
       getInput().releaseAll();
@@ -350,6 +351,7 @@ export function initSession({
     const display = getDisplay();
     const prefs = getPrefs();
     if (!display || !prefs) return;
+    const portalDisplay = display.id === 'PORTAL';
     claimTab(display.id);
     if (hadPicture) {
       connectOverlayTimer = setTimeout(() => {
@@ -362,6 +364,7 @@ export function initSession({
     } else {
       showConnection(t('conn.connectingTo', { name: host.name }));
     }
+    if (portalDisplay) showConnection(t('conn.portalConsent'), false);
     try {
       if (!window.RTCPeerConnection) throw new Error(t('conn.noWebRTC'));
       const pc = new RTCPeerConnection({ iceServers: [] });
@@ -375,11 +378,12 @@ export function initSession({
           channel.send(text);
           return true;
         },
-        audio: prefs.audio,
+        audio: !portalDisplay && prefs.audio,
         id: null,
+        portalState: portalDisplay ? 'awaiting-consent' : null,
       };
       current = session;
-      startSlowConnectDiag(session);
+      if (!portalDisplay) startSlowConnectDiag(session);
       const onDisplayConfigChanged = onDisplayChange(session);
       const directionSwitched = () => {
         if (current !== session) return;
@@ -451,6 +455,7 @@ export function initSession({
         if (video.srcObject === stream && video.videoWidth > 0) markFirstFrameReady();
       };
       const scheduleFirstFrameWatchdog = () => {
+        if (portalDisplay && session.portalState !== 'streaming') return;
         if (firstFrameReady || session.firstFrameTimer || current !== session ||
             document.visibilityState !== 'visible' || hostUpdating || suppressAutoReconnect) return;
         session.firstFrameTimer = setTimeout(async () => {
@@ -484,7 +489,7 @@ export function initSession({
             if (current !== session || firstFrameReady || document.visibilityState !== 'visible' || hostUpdating || suppressAutoReconnect) return;
             const hostCodecs = Array.isArray(getHost()?.codecs) ? getHost().codecs : [];
             const hostSupportsH264 = hostCodecs.length === 0 || hostCodecs.includes('H264');
-            if (hevcTracker.record({
+            if (!portalDisplay && hevcTracker.record({
               diagBefore,
               diagAfter,
               keyframeRequested,
@@ -505,7 +510,7 @@ export function initSession({
               return;
             }
             if (!diagAfter || !diagAfter.framesDecoded || !isStreamReady()) {
-              if (startupRecoveryAttempts < 2) {
+              if (!portalDisplay && startupRecoveryAttempts < 2) {
                 startupRecoveryAttempts++;
                 clearAutoReconnect(false);
                 connect();
@@ -612,10 +617,20 @@ export function initSession({
           clearTimeout(disconnectTimer);
           disconnectTimer = setTimeout(() => {
             if (hostUpdating || current !== session || pc.connectionState !== 'disconnected') return;
-            scheduleAutoReconnect(t('conn.lost'));
+            if (!scheduleAutoReconnect(t('conn.lost')) && portalDisplay) {
+              suppressAutoReconnect = true;
+              stopSession();
+              showConnection(t('conn.portalEnded'), true);
+            }
           }, 1500);
         } else if (pc.connectionState === 'failed') {
           jb.stop();
+          if (portalDisplay) {
+            suppressAutoReconnect = true;
+            stopSession();
+            showConnection(t('conn.portalEnded'), true);
+            return;
+          }
           snapshotRtcStats(pc);
           if (hostUpdating) return;
           if (!scheduleAutoReconnect(t('conn.lost'))) {
@@ -649,7 +664,7 @@ export function initSession({
         };
         transceiver.setCodecPreferences([...localCodecs].sort((a, b) => priority(a) - priority(b)));
       }
-      if (prefs.audio) pc.addTransceiver('audio', { direction: 'recvonly' });
+      if (session.audio) pc.addTransceiver('audio', { direction: 'recvonly' });
       const offerMeta = await setViewerOffer(pc, streamGeometry, prefs.fps, effectiveCodec);
       // The browser connects to the private UDP candidate in the host answer.
       if (generation !== version) return;
@@ -657,7 +672,7 @@ export function initSession({
         sdp: pc.localDescription.sdp,
         displayID: display.id,
         fps: prefs.fps,
-        audio: prefs.audio,
+        audio: session.audio,
         showCursor: false,
       };
       if (prefs.dataSaver) request.maxBitrateMbps = 3;
@@ -679,8 +694,35 @@ export function initSession({
       }
       await pc.setRemoteDescription({ type: 'answer', sdp: answer.sdp });
       if (generation !== version) return;
-      $('sound').disabled = false;
+      $('sound').disabled = portalDisplay;
       ensureVideoPlaying();
+      if (portalDisplay) {
+        const checkPortal = async () => {
+          if (current !== session || generation !== version) return;
+          try {
+            const stats = await api('/api/sessions/' + encodeURIComponent(session.id) + '/stats');
+            if (current !== session || generation !== version) return;
+            session.portalState = stats.captureState;
+            if (session.portalState === 'closed') {
+              suppressAutoReconnect = true;
+              stopSession();
+              showConnection(t('conn.portalEnded'), true);
+              return;
+            }
+            if (session.portalState === 'streaming') scheduleFirstFrameWatchdog();
+          } catch (error) {
+            if (current !== session || generation !== version) return;
+            if (error.status === 404 || error.status === 401) {
+              suppressAutoReconnect = true;
+              stopSession();
+              showConnection(t('conn.portalEnded'), true);
+              return;
+            }
+          }
+          if (current === session) session.portalTimer = setTimeout(checkPortal, 1000);
+        };
+        checkPortal();
+      }
     } catch (error) {
       if (generation !== version) return;
       retire(current);
@@ -736,6 +778,7 @@ export function initSession({
     if (document.visibilityState !== 'visible' || hostUpdating || suppressAutoReconnect || !getDisplay()) return;
     const state = current?.pc?.connectionState;
     if (pendingReconnect || !current || state === 'disconnected' || state === 'failed' || state === 'closed') {
+      if (getDisplay()?.id === 'PORTAL') return;
       clearAutoReconnect(true);
       connect();
       return;
@@ -776,6 +819,7 @@ export function initSession({
             const after = await readInboundVideoDiag(session.pc);
             if (current !== session || document.visibilityState !== 'visible') return;
             if (after?.framesDecoded != null && after.framesDecoded <= before.framesDecoded) {
+              if (getDisplay()?.id === 'PORTAL') return;
               clearAutoReconnect(true);
               connect();
             }

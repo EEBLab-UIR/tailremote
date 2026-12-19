@@ -42,6 +42,8 @@ const EN_DICT = {
   "keys.hide": "Hide keyboard",
   "conn.connecting": "Connecting to your desktop…",
   "conn.connectingTo": "Connecting to {name}…",
+  "conn.portalConsent": "Approve desktop sharing on the Linux host…",
+  "conn.portalEnded": "Desktop sharing ended. Reconnect and approve a new session on the host.",
   "conn.authPrompt": "Enter access token to connect",
   "conn.authPlaceholder": "Access token",
   "conn.connect": "Connect",

@@ -114,6 +114,7 @@ function startViewer() {
   const isSelectionCurrent = (generation) => generation === selectionGeneration;
 
   function availableFps() {
+    if (host?.platform === 'linux' && host.encoder === 'x264') return [30];
     const rawHost = Number(display?.refreshRate) || 60;
     const hostHz = rawHost >= 110 ? 120 : rawHost >= 82 ? 90 : 60;
     const cap = Math.min(hostHz, viewerHz);
