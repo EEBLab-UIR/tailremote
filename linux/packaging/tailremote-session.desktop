@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=TailRemote host
+Comment=Start TailRemote in this graphical session
+Exec=/usr/bin/tailremote up --port 7442 --web-dir /usr/share/tailremote/web --no-serve
+Terminal=false
+X-GNOME-Autostart-enabled=true
+X-KDE-autostart-after=panel

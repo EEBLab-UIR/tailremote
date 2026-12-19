@@ -1,0 +1,32 @@
+[Unit]
+Description=Optional isolated TailRemote Xvfb host
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=tailremote-headless
+Group=tailremote-headless
+Environment=HOME=/var/lib/tailremote-headless
+Environment=XDG_CONFIG_HOME=/var/lib/tailremote-headless/.config
+Environment=XDG_RUNTIME_DIR=/run/tailremote-headless
+Environment=XDG_SESSION_TYPE=x11
+StateDirectory=tailremote-headless
+StateDirectoryMode=0700
+RuntimeDirectory=tailremote-headless
+RuntimeDirectoryMode=0700
+ExecStart=/usr/bin/xvfb-run --auto-servernum "--server-args=-screen 0 1920x1080x24 -nolisten tcp" /usr/libexec/tailremote/headless-session
+Restart=on-failure
+RestartSec=5
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectSystem=strict
+ProtectHome=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+UMask=0077
+
+[Install]
+WantedBy=multi-user.target
