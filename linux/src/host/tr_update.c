@@ -382,6 +382,11 @@ bool tr_update_fetch(const char *current_version, const atomic_bool *stop_flag,
     if (!out || !current_version || !current_version[0]) return false;
     if (stop_flag && atomic_load(stop_flag)) return false;
 
+    /* Fork builds are updated from their own source/package. Offering an
+     * upstream Arch package could remove their X11/portal/encoder support. */
+    if (strstr(current_version, "+eeblab") != NULL || strstr(current_version, ".eeblab") != NULL)
+        return false;
+
     const char *url = getenv("TAILREMOTE_UPDATE_URL");
     if (!url || !url[0]) {
         url = TR_UPDATE_DEFAULT_URL;

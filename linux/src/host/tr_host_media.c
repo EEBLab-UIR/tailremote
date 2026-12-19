@@ -1,4 +1,5 @@
 #include "tr_host_internal.h"
+#include "capture/tr_capture_portal.h"
 #include "transfer_pacer.h"
 
 #include <stdio.h>
@@ -57,7 +58,8 @@ static void on_capture_frame(const tr_frame_t *frame, void *userdata) {
                         &s->capture_limits, s->max_capture_width, s->max_capture_height,
                         &enc_w, &enc_h);
 
-    if (!s->enc || s->frame_width != enc_w || s->frame_height != enc_h || s->enc_fps != cur_fps) {
+    if (!s->enc || s->encoder_cfg_width != enc_w || s->encoder_cfg_height != enc_h ||
+        s->enc_fps != cur_fps) {
         if (s->enc) {
             tr_encoder_destroy(s->enc);
             s->enc = NULL;
@@ -69,17 +71,22 @@ static void on_capture_frame(const tr_frame_t *frame, void *userdata) {
         ecfg.height = enc_h;
         ecfg.fps = (uint32_t)cur_fps;
         ecfg.bitrate_bps = s->target_bitrate_bps > 0 ? s->target_bitrate_bps : s->max_bitrate_bps;
+        ecfg.prefer_dmabuf = frame->is_dmabuf;
         ecfg.h264_profile_idc = 100; /* High profile */
         ecfg.h264_profile_iop = 0;
 
         s->enc = tr_encoder_create(&ecfg, on_encoded_packet, s);
         if (!s->enc) {
-            snprintf(s->last_error, sizeof(s->last_error), "Hardware encoder initialization failed");
+            snprintf(s->last_error, sizeof(s->last_error), "Video encoder initialization failed");
             pthread_mutex_unlock(&s->media_mu);
             return;
         }
-        s->frame_width = enc_w;
-        s->frame_height = enc_h;
+        uint32_t actual_w = enc_w, actual_h = enc_h;
+        tr_encoder_get_output_size(s->enc, &actual_w, &actual_h);
+        s->encoder_cfg_width = enc_w;
+        s->encoder_cfg_height = enc_h;
+        s->frame_width = actual_w;
+        s->frame_height = actual_h;
         s->enc_fps = cur_fps;
         const char *bname = tr_encoder_backend_name(s->enc);
         snprintf(s->backend, sizeof(s->backend), "%s", bname ? bname : "hw");
@@ -318,11 +325,16 @@ tailrtc_t *tr_host_create_rtc(tr_session_t *s) {
 
 tr_capture_t *tr_host_create_capture(tr_session_t *s) {
     tr_capture_t *new_cap = tr_capture_create(s->display_id, s->fps, on_capture_frame, s);
-    if (new_cap) tr_capture_set_show_cursor(new_cap, s->show_cursor);
+    if (new_cap) {
+        if (tr_encoder_cpu_only_selected()) tr_capture_disable_dmabuf(new_cap);
+        tr_capture_set_show_cursor(new_cap, s->show_cursor);
+        tr_input_bind_capture(s->input, new_cap);
+    }
     return new_cap;
 }
 
 void tr_host_start_audio(tr_session_t *s) {
+    if (tr_portal_is_display(s->display_id)) return;
     s->audio = tr_audio_create(on_audio_packet, s);
     if (s->audio) tr_audio_start(s->audio);
 }

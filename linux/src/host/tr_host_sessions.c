@@ -1,4 +1,5 @@
 #include "tr_host_internal.h"
+#include "capture/tr_capture_portal.h"
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -143,8 +144,8 @@ void tr_host_handle_session_routes(tr_host_t *host, tailhttp_conn_t *conn,
         tr_jb_t jb;
         tr_jb_init(&jb, 512);
         tr_jb_obj_begin(&jb);
-        tr_jb_kv_str(&jb, "encoderImplementation", s->backend[0] ? s->backend : "vaapi");
-        tr_jb_kv_bool(&jb, "powerEfficientEncoder", true);
+        tr_jb_kv_str(&jb, "encoderImplementation", s->backend[0] ? s->backend : "pending");
+        tr_jb_kv_bool(&jb, "powerEfficientEncoder", s->backend[0] && strncmp(s->backend, "x264", 4) != 0);
         tr_jb_kv_uint(&jb, "framesEncoded", atomic_load(&s->frames_encoded));
         tr_jb_kv_uint(&jb, "frameWidth", s->frame_width);
         tr_jb_kv_uint(&jb, "frameHeight", s->frame_height);
@@ -154,6 +155,10 @@ void tr_host_handle_session_routes(tr_host_t *host, tailhttp_conn_t *conn,
         tr_jb_kv_int(&jb, "captureFps", s->fps);
         tr_jb_kv_double(&jb, "totalEncodeTime", s->total_encode_sec);
         tr_jb_kv_str(&jb, "error", s->last_error);
+        pthread_mutex_lock(&s->media_mu);
+        const char *portal_state = tr_capture_portal_state(s->cap);
+        if (portal_state) tr_jb_kv_str(&jb, "captureState", portal_state);
+        pthread_mutex_unlock(&s->media_mu);
         if (npath[0]) tr_jb_kv_str(&jb, "networkPath", npath);
         tr_jb_obj_end(&jb);
         pthread_mutex_unlock(&host->mu);
@@ -179,6 +184,12 @@ void tr_host_handle_session_routes(tr_host_t *host, tailhttp_conn_t *conn,
             pthread_mutex_unlock(&host->mu);
             tr_json_free(body);
             tailhttp_send_error(conn, 404, "Session closed", NULL, false);
+            return;
+        }
+        if (tr_portal_is_display(s->display_id)) {
+            pthread_mutex_unlock(&host->mu);
+            tr_json_free(body);
+            tailhttp_send_error(conn, 400, "Audio is not provided by the desktop portal", NULL, false);
             return;
         }
         const char *ips[1] = { s->host_ip };
@@ -224,7 +235,10 @@ void tr_host_handle_session_routes(tr_host_t *host, tailhttp_conn_t *conn,
         }
         int new_fps = s->fps;
         const tr_jv_t *fv = tr_jv_get(body, "fps");
-        if (fv && tr_host_parse_valid_fps(fv, &new_fps)) s->fps = new_fps;
+        if (fv && tr_host_parse_valid_fps(fv, &new_fps)) {
+            if (tr_encoder_cpu_only_selected() && new_fps > 30) new_fps = 30;
+            s->fps = new_fps;
+        }
         if (tr_jv_bool(tr_jv_get(body, "updateBitrate"), false)) {
             uint32_t cap = s->max_bitrate_bps;
             if (tr_host_parse_bitrate_limit(body, &cap)) {
@@ -270,9 +284,18 @@ void tr_host_handle_session_routes(tr_host_t *host, tailhttp_conn_t *conn,
             tailhttp_send_error(conn, 404, "Session closed", NULL, false);
             return;
         }
+        if (tr_portal_is_display(s->display_id) || tr_portal_is_display(disp_id)) {
+            pthread_mutex_unlock(&host->mu);
+            tr_json_free(body);
+            tailhttp_send_error(conn, 400, "Reconnect to select another portal monitor", NULL, false);
+            return;
+        }
         int new_fps = s->fps;
         const tr_jv_t *fv = tr_jv_get(body, "fps");
-        if (fv && tr_host_parse_valid_fps(fv, &new_fps)) s->fps = new_fps;
+        if (fv && tr_host_parse_valid_fps(fv, &new_fps)) {
+            if (tr_encoder_cpu_only_selected() && new_fps > 30) new_fps = 30;
+            s->fps = new_fps;
+        }
         pthread_mutex_lock(&s->media_mu);
         tr_capture_t *old_cap = s->cap;
         s->cap = NULL;

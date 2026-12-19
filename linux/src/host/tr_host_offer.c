@@ -1,4 +1,5 @@
 #include "tr_host_internal.h"
+#include "capture/tr_capture_portal.h"
 
 #include <dlfcn.h>
 #include <stdio.h>
@@ -170,6 +171,10 @@ void tr_host_handle_offer(tr_host_t *host, tailhttp_conn_t *conn, const tailhttp
         tailhttp_send_error(conn, 400, "Unsupported frame rate", NULL, false);
         return;
     }
+    if (tr_encoder_cpu_only_selected() && fps > 30) {
+        fprintf(stderr, "[encoder] CPU-only x264 mode limits capture to 30 fps (requested %d)\n", fps);
+        fps = 30;
+    }
     if (!tr_host_parse_bitrate_limit(body, &max_bps)) {
         tr_json_free(body);
         tailhttp_send_error(conn, 400, "Invalid maxBitrateMbps", NULL, false);
@@ -339,7 +344,7 @@ void tr_host_handle_offer(tr_host_t *host, tailhttp_conn_t *conn, const tailhttp
     s->max_bitrate_bps = max_bps;
     s->target_bitrate_bps = max_bps > 12000000u ? 12000000u : max_bps;
     s->show_cursor = show_cursor;
-    s->audio_enabled = want_audio;
+    s->audio_enabled = want_audio && !tr_portal_is_display(display_id);
     s->host = host;
     s->created_ms = tr_host_now_ms();
     pthread_mutex_init(&s->media_mu, NULL);
@@ -350,6 +355,13 @@ void tr_host_handle_offer(tr_host_t *host, tailhttp_conn_t *conn, const tailhttp
     atomic_init(&s->frames_encoded, 0);
     atomic_init(&s->disconnected_ms, 0);
     s->input = tr_input_create_for_display(s->display_id);
+    if (!s->input && tr_portal_is_display(s->display_id)) {
+        tr_host_teardown_session_resources(s);
+        release_pending_offer(host, offer_id);
+        tr_json_free(body);
+        tailhttp_send_error(conn, 500, "Portal input initialization failed", NULL, false);
+        return;
+    }
 
     s->rtc = tr_host_create_rtc(s);
     if (!s->rtc) {
@@ -412,7 +424,7 @@ void tr_host_handle_offer(tr_host_t *host, tailhttp_conn_t *conn, const tailhttp
     }
     pthread_mutex_unlock(&s->media_mu);
 
-    if (want_audio && rstats.audio_enabled) {
+    if (s->audio_enabled && rstats.audio_enabled) {
         tr_host_start_audio(s);
     }
 

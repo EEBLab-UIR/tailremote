@@ -1,5 +1,6 @@
 #include "tr_host_internal.h"
 #include "tr_settings.h"
+#include "capture/tr_capture_portal.h"
 #include "wol/tr_wol.h"
 
 #include <fcntl.h>
@@ -38,7 +39,8 @@ static char *build_status_json(tr_host_t *host, const tailhttp_req_t *req, bool 
     if (disp_count < 0) disp_count = 0;
 
     bool local = tr_host_is_local_request(host, req, is_direct_req);
-    bool hevc = tr_encoder_supports_hevc();
+    tr_encoder_probe_t enc_probe;
+    tr_encoder_probe(&enc_probe);
 
     tr_jb_t jb;
     tr_jb_init(&jb, 2048);
@@ -51,11 +53,13 @@ static char *build_status_json(tr_host_t *host, const tailhttp_req_t *req, bool 
     tr_jb_kv_str(&jb, "language", "en");
     tr_jb_kv_str(&jb, "url", host->url);
     tr_jb_kv_bool(&jb, "screenRecording", disp_count > 0);
+    tr_jb_kv_str(&jb, "encoder", enc_probe.backend ? enc_probe.backend : "none");
+    tr_jb_kv_bool(&jb, "cpuH264Fallback", enc_probe.software_h264);
     tr_jb_kv_bool(&jb, "accessibility", true);
 
     tr_jb_kv_arr_begin(&jb, "codecs");
-    if (hevc) tr_jb_str(&jb, "H265");
-    tr_jb_str(&jb, "H264");
+    if (enc_probe.hevc) tr_jb_str(&jb, "H265");
+    if (enc_probe.h264) tr_jb_str(&jb, "H264");
     tr_jb_arr_end(&jb);
 
     tr_jb_kv_bool(&jb, "sameDevice", local && !host->cfg.allow_local_offer);
@@ -75,9 +79,10 @@ static char *build_status_json(tr_host_t *host, const tailhttp_req_t *req, bool 
     tr_jb_kv_str(&jb, "networkError", host->ts.error);
     tr_jb_kv_bool(&jb, "launchAtLogin", false);
     tr_jb_kv_bool(&jb, "remoteUnlock", false);
-    tr_jb_kv_bool(&jb, "displayModes", true);
-    tr_jb_kv_bool(&jb, "virtualDisplays", true);
-    tr_jb_kv_bool(&jb, "virtualDisplayDriverInstalled", true);
+    bool portal_display = disp_count == 1 && tr_portal_is_display(displays[0].id);
+    tr_jb_kv_bool(&jb, "displayModes", !portal_display);
+    tr_jb_kv_bool(&jb, "virtualDisplays", !portal_display);
+    tr_jb_kv_bool(&jb, "virtualDisplayDriverInstalled", !portal_display);
 
     tr_jb_kv_arr_begin(&jb, "sessions");
     for (int i = 0; i < TR_MAX_SESSIONS; ++i) {

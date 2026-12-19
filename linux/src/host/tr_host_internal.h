@@ -51,6 +51,8 @@ typedef struct tr_session {
     uint32_t max_capture_width;
     uint32_t max_capture_height;
     int enc_fps;
+    uint32_t encoder_cfg_width;
+    uint32_t encoder_cfg_height;
 
     struct tr_host *host;
     tailrtc_t *rtc;
