@@ -17,6 +17,7 @@ pkg_check_modules(WAYLAND_PROTOCOLS REQUIRED wayland-protocols)
 pkg_get_variable(WAYLAND_PROTOCOLS_DIR wayland-protocols pkgdatadir)
 find_program(WAYLAND_SCANNER wayland-scanner REQUIRED)
 pkg_check_modules(PIPEWIRE QUIET IMPORTED_TARGET libpipewire-0.3)
+pkg_check_modules(GIO_UNIX QUIET IMPORTED_TARGET gio-unix-2.0)
 find_package(X11 REQUIRED)
 find_library(TR_XRANDR_LIB NAMES Xrandr libXrandr.so.2 REQUIRED)
 find_library(TR_XTST_LIB NAMES Xtst libXtst.so.6 REQUIRED)
@@ -53,6 +54,7 @@ tr_add_wayland_protocol("${CMAKE_CURRENT_SOURCE_DIR}/protocols/wlr-layer-shell-u
 tr_add_wayland_protocol("${CMAKE_CURRENT_SOURCE_DIR}/protocols/virtual-keyboard-unstable-v1.xml" "virtual-keyboard-unstable-v1")
 tr_add_wayland_protocol("${WAYLAND_PROTOCOLS_DIR}/unstable/idle-inhibit/idle-inhibit-unstable-v1.xml" "idle-inhibit-unstable-v1")
 tr_add_wayland_protocol("${WAYLAND_PROTOCOLS_DIR}/stable/xdg-shell/xdg-shell.xml" "xdg-shell")
+tr_add_wayland_protocol("${WAYLAND_PROTOCOLS_DIR}/unstable/xdg-output/xdg-output-unstable-v1.xml" "xdg-output-unstable-v1")
 
 set(TR_SHARED_DIR "${CMAKE_CURRENT_SOURCE_DIR}/../shared")
 
@@ -116,7 +118,11 @@ set(TR_LINUX_SOURCES
   src/capture/tr_capture_hypr.c
   src/capture/tr_capture_displays.c
   src/capture/tr_capture_wayland.c
+  src/capture/tr_capture_wlroots_outputs.c
   src/capture/tr_capture_x11.c
+  src/capture/tr_capture_portal.c
+  src/capture/tr_portal_geometry.c
+  src/capture/tr_portal_outputs.c
   src/encoder/tr_encoder_nvenc.c
   src/encoder/tr_encoder_nvenc_probe.c
   src/encoder/tr_encoder_vaapi.c
@@ -154,6 +160,8 @@ set(TR_LINUX_SOURCES
 )
 
 add_executable(tailremote ${TR_LINUX_SOURCES})
+include(cmake/TrEncoderX264.cmake)
+tr_enable_x264_fallback(tailremote)
 target_include_directories(tailremote PRIVATE
   "${CMAKE_CURRENT_SOURCE_DIR}/include"
   "${CMAKE_CURRENT_SOURCE_DIR}/src"
@@ -161,7 +169,7 @@ target_include_directories(tailremote PRIVATE
   "${CMAKE_CURRENT_BINARY_DIR}"
 )
 if(NOT DEFINED TAILREMOTE_VERSION)
-  set(TAILREMOTE_VERSION "2.0.0")
+  set(TAILREMOTE_VERSION "2.2.0+eeblab1")
 endif()
 target_compile_definitions(tailremote PRIVATE
   TAILREMOTE_VERSION="${TAILREMOTE_VERSION}"
@@ -199,8 +207,76 @@ if(PIPEWIRE_FOUND)
   target_link_libraries(tailremote PRIVATE PkgConfig::PIPEWIRE)
 endif()
 
+if(GIO_UNIX_FOUND AND PIPEWIRE_FOUND)
+  target_compile_definitions(tailremote PRIVATE TAILREMOTE_HAS_PORTAL=1)
+  target_link_libraries(tailremote PRIVATE PkgConfig::GIO_UNIX)
+endif()
+
 include(CTest)
 if(BUILD_TESTING)
+  pkg_check_modules(WAYLAND_SERVER QUIET IMPORTED_TARGET wayland-server)
+  if(WAYLAND_SERVER_FOUND)
+    add_executable(test_wlroots_outputs
+      tests/test_wlroots_outputs.c
+      src/capture/tr_capture_wlroots_outputs.c
+      ${TR_WL_GENERATED_HDRS}
+      "${CMAKE_CURRENT_BINARY_DIR}/wlr-screencopy-unstable-v1-protocol.c"
+      "${CMAKE_CURRENT_BINARY_DIR}/xdg-output-unstable-v1-protocol.c"
+    )
+    target_include_directories(test_wlroots_outputs PRIVATE
+      "${CMAKE_CURRENT_SOURCE_DIR}/include" "${CMAKE_CURRENT_SOURCE_DIR}/src"
+      "${CMAKE_CURRENT_BINARY_DIR}")
+    target_compile_options(test_wlroots_outputs PRIVATE -Wall -Wextra -Werror)
+    target_compile_definitions(test_wlroots_outputs PRIVATE _GNU_SOURCE)
+    target_link_libraries(test_wlroots_outputs PRIVATE PkgConfig::WAYLAND_CLIENT PkgConfig::WAYLAND_SERVER pthread m)
+    add_test(NAME test_wlroots_outputs COMMAND test_wlroots_outputs)
+    set_tests_properties(test_wlroots_outputs PROPERTIES TIMEOUT 10)
+  endif()
+
+  add_executable(test_portal_geometry tests/test_portal_geometry.c src/capture/tr_portal_geometry.c)
+  target_include_directories(test_portal_geometry PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src")
+  target_compile_options(test_portal_geometry PRIVATE -Wall -Wextra -Werror)
+  target_link_libraries(test_portal_geometry PRIVATE m)
+  add_test(NAME test_portal_geometry COMMAND test_portal_geometry)
+  if(GIO_UNIX_FOUND AND PIPEWIRE_FOUND)
+    add_executable(test_portal_consent tests/test_portal_consent.c
+      src/capture/tr_capture_portal.c src/capture/tr_portal_geometry.c src/capture/tr_portal_outputs.c
+      ${CMAKE_CURRENT_BINARY_DIR}/xdg-output-unstable-v1-protocol.c
+      ${CMAKE_CURRENT_BINARY_DIR}/xdg-output-unstable-v1-client-protocol.h)
+    target_include_directories(test_portal_consent PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src"
+      "${CMAKE_CURRENT_SOURCE_DIR}/include" "${CMAKE_CURRENT_BINARY_DIR}")
+    target_compile_definitions(test_portal_consent PRIVATE TAILREMOTE_HAS_PORTAL=1 _GNU_SOURCE)
+    target_compile_options(test_portal_consent PRIVATE -Wall -Wextra -Werror)
+    target_link_libraries(test_portal_consent PRIVATE PkgConfig::GIO_UNIX PkgConfig::PIPEWIRE
+      PkgConfig::WAYLAND_CLIENT pthread m)
+    add_test(NAME test_portal_consent COMMAND test_portal_consent)
+    set_tests_properties(test_portal_consent PROPERTIES TIMEOUT 20)
+  endif()
+
+  if(X264_FOUND)
+    add_executable(test_encoder_x264
+      tests/test_encoder_x264.c
+      tests/tr_encoder_hw_stubs.c
+      src/encoder/tr_encoder.c
+      src/encoder/tr_encoder_x264.c
+    )
+    target_include_directories(test_encoder_x264 PRIVATE
+      "${CMAKE_CURRENT_SOURCE_DIR}/include"
+      "${CMAKE_CURRENT_SOURCE_DIR}/src"
+    )
+    target_compile_definitions(test_encoder_x264 PRIVATE
+      _GNU_SOURCE TAILREMOTE_HAS_X264=1 TAILREMOTE_HAS_VAAPI=1
+    )
+    target_compile_options(test_encoder_x264 PRIVATE -Wall -Wextra -Werror)
+    target_link_libraries(test_encoder_x264 PRIVATE PkgConfig::X264 pthread m)
+    add_test(NAME test_encoder_x264_auto COMMAND test_encoder_x264 auto)
+    add_test(NAME test_encoder_x264_forced COMMAND test_encoder_x264 forced)
+    add_test(NAME test_encoder_hardware_intel_priority COMMAND test_encoder_x264 hw-intel)
+    add_test(NAME test_encoder_hardware_nvidia_priority COMMAND test_encoder_x264 hw-nvidia)
+    add_test(NAME test_encoder_hardware_fallback COMMAND test_encoder_x264 hw-fallback)
+    add_test(NAME test_encoder_hardware_dmabuf_priority COMMAND test_encoder_x264 dma-priority)
+  endif()
+
   add_executable(test_capture_x11
     tests/test_capture_x11.c
     src/capture/tr_capture_x11.c
