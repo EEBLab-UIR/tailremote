@@ -40,6 +40,11 @@ typedef struct {
 typedef void (*tr_frame_cb)(const tr_frame_t *frame, void *userdata);
 
 typedef struct tr_capture tr_capture_t;
+typedef struct tr_portal_session tr_portal_session_t;
+
+/* Portal session belongs to this capture; the input binding retains its own reference. */
+tr_portal_session_t *tr_capture_get_portal(tr_capture_t *cap);
+const char *tr_capture_portal_state(tr_capture_t *cap);
 
 /* Enumerate Hyprland / Wayland outputs. Returns count written (<= max_out), or < 0 on error. */
 int tr_capture_list_displays(tr_display_t *out, int max_out);

@@ -36,6 +36,10 @@ typedef struct {
 } tr_drop_target_t;
 
 typedef struct tr_input tr_input_t;
+struct tr_capture;
+
+/* Connect a portal input object to the consent session owned by the capture. */
+void tr_input_bind_capture(tr_input_t *in, struct tr_capture *cap);
 
 tr_input_t *tr_input_create(void);
 tr_input_t *tr_input_create_for_display(const char *display_id);

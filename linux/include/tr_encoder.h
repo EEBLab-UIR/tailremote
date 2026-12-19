@@ -23,6 +23,7 @@ typedef struct {
     uint32_t bitrate_bps;
     uint8_t h264_profile_idc; /* 66=Baseline, 77=Main, 100=High */
     uint8_t h264_profile_iop; /* bit 0x80 = constraint_set1_flag */
+    bool prefer_dmabuf;       /* prefer VA-API for DMA-BUF when available */
 } tr_encoder_cfg_t;
 
 typedef struct {
@@ -37,7 +38,7 @@ typedef void (*tr_packet_cb)(const tr_encoded_pkt_t *pkt, void *userdata);
 
 typedef struct tr_encoder tr_encoder_t;
 
-/* Create hardware encoder (auto-selects NVENC on NVIDIA, VA-API on Intel/AMD). */
+/* Auto-select hardware by device/vendor and input type; optional libx264 handles H.264 if hardware fails. */
 tr_encoder_t *tr_encoder_create(const tr_encoder_cfg_t *cfg,
                                 tr_packet_cb on_pkt, void *userdata);
 
@@ -47,16 +48,25 @@ int tr_encoder_encode(tr_encoder_t *enc, const tr_frame_t *frame, bool force_idr
 /* Update target bitrate dynamically (called from TailRTC BWE callback). Returns 0 on success. */
 int tr_encoder_set_bitrate(tr_encoder_t *enc, uint32_t bitrate_bps);
 
-/* Human-readable backend tag for diagnostics ("nvenc_h264", "nvenc_hevc", "vaapi_h264", "vaapi_hevc"). */
+/* Report the encoded dimensions, which can be smaller than requested for CPU fallback. */
+void tr_encoder_get_output_size(const tr_encoder_t *enc, uint32_t *width, uint32_t *height);
+
+/* True when TAILREMOTE_ENCODER=x264 is selected and the fallback is compiled in. */
+bool tr_encoder_cpu_only_selected(void);
+
+/* Human-readable backend tag (hardware names or "x264_h264_1080p30" for bounded CPU fallback). */
 const char *tr_encoder_backend_name(const tr_encoder_t *enc);
 
-/* Probe whether a hardware HEVC encoder is available on this machine. */
+/* Probe whether a hardware HEVC encoder is available; software fallback is H.264 only. */
 bool tr_encoder_supports_hevc(void);
 
 typedef struct {
-    const char *backend; /* "nvenc", "vaapi", or "none" */
-    bool h264;
-    bool hevc;
+    const char *backend; /* preferred backend: "nvenc", "vaapi", "x264", or "none" */
+    bool h264;           /* H.264 is available from hardware or software */
+    bool hevc;           /* HEVC is hardware accelerated */
+    bool hardware_h264;
+    bool hardware_hevc;
+    bool software_h264;  /* optional libx264 fallback is built and available */
     char vendor[64];
 } tr_encoder_probe_t;
 
