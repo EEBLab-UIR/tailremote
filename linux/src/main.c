@@ -343,6 +343,7 @@ static bool detect_hyprland(void) {
 }
 
 static const char *detect_platform_tag(const tr_jv_t *status_root) {
+    if (tr_capture_is_x11_session()) return "linux/x11";
     if (status_root != NULL) {
         if (tr_jv_is_obj(tr_jv_get(status_root, "omarchy"))) {
             return "linux/omarchy";
