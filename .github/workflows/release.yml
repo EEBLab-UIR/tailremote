@@ -371,6 +371,7 @@ jobs:
         run: |
           pacman -Syu --noconfirm --needed \
             cmake ninja pkgconf wayland wayland-protocols libpipewire wl-clipboard \
+            libx11 libxext libxrandr libxtst libxfixes libxi x264 glib2 glib2-devel \
             curl openssl bzip2 tar zstd python nodejs npm
           npm install --prefix /opt/tailremote-esbuild --no-save --ignore-scripts "esbuild@${ESBUILD_VERSION}"
           ESBUILD_BIN="/opt/tailremote-esbuild/node_modules/@esbuild/linux-x64/bin/esbuild"

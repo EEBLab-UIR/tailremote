@@ -189,6 +189,7 @@ jobs:
         run: |
           pacman -Syu --noconfirm --needed \
             cmake ninja pkgconf wayland wayland-protocols libpipewire \
+            libx11 libxext libxrandr libxtst libxfixes libxi x264 glib2 glib2-devel \
             curl openssl bzip2 tar python
 
       - name: Build and test Linux host

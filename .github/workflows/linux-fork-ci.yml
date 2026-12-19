@@ -1,0 +1,57 @@
+name: Linux fork validation
+
+on:
+  push:
+    branches: [codex/linux-next]
+    paths:
+      - 'linux/**'
+      - 'tailrtc/**'
+      - 'shared/**'
+      - 'web/**'
+      - 'tests/**'
+      - '.github/workflows/linux-fork-ci.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  ubuntu:
+    name: Ubuntu 24.04 (${{ matrix.arch }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: amd64
+            runner: ubuntu-24.04
+          - arch: arm64
+            runner: ubuntu-24.04-arm
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install native development dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            build-essential cmake ninja-build pkg-config dpkg-dev python3 \
+            libssl-dev libwayland-dev wayland-protocols libx11-dev libxext-dev \
+            libxrandr-dev libxtst-dev libxi-dev libxfixes-dev libpipewire-0.3-dev \
+            libglib2.0-dev libx264-dev xvfb xauth xclip wl-clipboard
+      - name: Build host
+        run: |
+          cmake -S linux -B build-linux -G Ninja -DCMAKE_BUILD_TYPE=Release
+          cmake --build build-linux --parallel 4
+      - name: Run host tests in an isolated X display
+        run: |
+          xvfb-run -a -s '-screen 0 1280x720x24 -nolisten tcp' \
+            ctest --test-dir build-linux --output-on-failure --timeout 45
+      - name: Build and inspect native Debian package
+        run: |
+          bash linux/packaging/build-deb.sh --build-dir build-linux-package --output-dir dist/deb
+          package=$(find dist/deb -name '*.deb' -type f -print -quit)
+          test "$(dpkg-deb --field "$package" Architecture)" = '${{ matrix.arch }}'
+          dpkg-deb --info "$package"
+          dpkg-deb --extract "$package" extracted
+          extracted/usr/bin/tailremote --version
+          test -f extracted/usr/share/tailremote/web/index.html
