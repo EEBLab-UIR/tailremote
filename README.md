@@ -78,11 +78,11 @@ Or, if you prefer the traditional way:
 
 > **Restrictive Tailscale grants / firewalls:** the web UI uses `tcp:7443`, while WebRTC media uses ephemeral peer-to-peer UDP (`udp:*`). Allow both from viewer to host so ICE does not stall at `checking`.
 
-### Linux X11 source backend (experimental)
+### Extended Linux support (EEBLab experimental branch)
 
-This fork adds an experimental native X11 backend for Ubuntu GNOME. It uses TailRemote's existing encoder and browser streaming pipeline. See the [X11 build and setup guide](docs/X11.md) to try it from source.
+This branch extends TailRemote's native Linux host with X11 capture and input, generic wlroots output discovery, GNOME/KDE Wayland portal capture and input, and a CPU H.264 encoder for hosts without a supported hardware encoder. Native Debian package builds target amd64 and arm64. See the [Linux support and validation guide](docs/Linux-next.md), [X11 setup](docs/X11.md), and [Debian packaging instructions](docs/Linux-packaging.md).
 
-The original deployment streamed at 60 FPS in the browser over Tailscale on Ubuntu 24.04 with GNOME on Xorg. This updated branch builds on newer upstream code. See the [verification notes](docs/X11.md#verification-status) for which checks apply to each revision.
+The original EEBLab deployment streamed at 60 FPS in the browser over Tailscale on Ubuntu 24.04 with GNOME on Xorg. This experimental branch extends that work and is intended for community testing. The validation guide identifies the configurations tested on this revision.
 
 <br />
 
