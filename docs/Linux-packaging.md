@@ -1,6 +1,6 @@
 # Native Linux Debian packages
 
-`linux/packaging/build-deb.sh` builds a `.deb` for the machine on which it runs. It accepts native `amd64` and `arm64` Debian architectures and deliberately rejects cross-builds. Build one package on each target architecture; a successful amd64 build does not verify arm64.
+`linux/packaging/build-deb.sh` builds a `.deb` for the machine on which it runs. It accepts native `amd64` and `arm64` Debian architectures and deliberately rejects cross-builds. The [Linux fork validation workflow](https://github.com/EEBLab-UIR/tailremote/actions/workflows/linux-fork-ci.yml) builds and tests packages on native Ubuntu 24.04 amd64 and arm64 runners and retains the resulting `.deb` files as downloadable build artifacts.
 
 ## Build requirements
 

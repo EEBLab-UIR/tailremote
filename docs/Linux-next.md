@@ -33,4 +33,6 @@ The extended branch was tested on Ubuntu 24.04 amd64 in an isolated Xvfb desktop
 - The native Debian package was built, extracted and checked for shared-library dependencies. The extracted executable ran without an embedded development-library search path.
 - The extracted host streamed H.264 to headless Chrome at 1280×720 with the forced x264 backend and a 30 FPS target. Chrome decoded 16 video frames during the smoke test, with successful page and asset loading. A browser binary input event moved the isolated X11 pointer to the expected coordinates, and the local CLI reported the CPU encoder.
 
-Native GNOME/KDE portal interoperability, real multi-GPU selection, arm64 build and runtime, audio, clipboard and remote Tailscale playback of this revision require further platform testing. The 60 FPS observation applies to the earlier deployed X11 version.
+The [native Ubuntu 24.04 GitHub Actions run](https://github.com/EEBLab-UIR/tailremote/actions/runs/50419490005) passed for both amd64 and arm64, including compilation, isolated X11 tests, Debian package build and extraction. Subsequent validation runs retain their tested packages as workflow artifacts.
+
+Native GNOME/KDE portal interoperability, real multi-GPU selection, physical arm64 desktop and browser streaming, audio, clipboard and remote Tailscale playback of this revision require further platform testing. The 60 FPS observation applies to the earlier deployed X11 version.
