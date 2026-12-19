@@ -55,3 +55,9 @@ jobs:
           dpkg-deb --extract "$package" extracted
           extracted/usr/bin/tailremote --version
           test -f extracted/usr/share/tailremote/web/index.html
+      - name: Save the tested Debian package
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: tailremote-deb-${{ matrix.arch }}
+          path: dist/deb/*.deb
+          if-no-files-found: error
